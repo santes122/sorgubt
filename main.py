@@ -93,15 +93,40 @@ SORGU_TIPLERI = {
     }
 }
 
-# ==================== API İSTEK YÖNETİCİSİ ====================
+# ==================== API İSTEK YÖNETİCİSİ (HEADERS İLE) ====================
 class APIClient:
     def __init__(self):
         self.session = None
         self.timeout = aiohttp.ClientTimeout(total=API_TIMEOUT)
         self.base_url = 'https://sanchez.tr/api/'
         
+        # Gerçek tarayıcı headers - Cloudflare'ı bypass etmek için
+        self.headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Accept': 'application/json, text/plain, */*',
+            'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.8,en-US;q=0.7',
+            'Accept-Encoding': 'gzip, deflate, br',
+            'Connection': 'keep-alive',
+            'Cache-Control': 'no-cache',
+            'Pragma': 'no-cache',
+            'Sec-Ch-Ua': '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
+            'Sec-Ch-Ua-Mobile': '?0',
+            'Sec-Ch-Ua-Platform': '"Windows"',
+            'Sec-Fetch-Dest': 'empty',
+            'Sec-Fetch-Mode': 'cors',
+            'Sec-Fetch-Site': 'same-origin',
+            'Referer': 'https://sanchez.tr/',
+            'Origin': 'https://sanchez.tr',
+            'DNT': '1',
+            'Upgrade-Insecure-Requests': '1'
+        }
+        
     async def __aenter__(self):
-        self.session = aiohttp.ClientSession(timeout=self.timeout)
+        self.session = aiohttp.ClientSession(
+            timeout=self.timeout,
+            headers=self.headers,
+            cookie_jar=aiohttp.CookieJar()
+        )
         return self
     
     async def __aexit__(self, exc_type, exc_val, exc_tb):
@@ -109,7 +134,7 @@ class APIClient:
             await self.session.close()
     
     async def sorgu_yap(self, sorgu_turu: str, sorgu_degeri: str) -> Dict[str, Any]:
-        """API'ye GET isteği gönderir."""
+        """API'ye GET isteği gönderir - Cloudflare bypass headers ile"""
         if sorgu_turu not in SORGU_TIPLERI:
             raise ValueError(f"Geçersiz sorgu türü: {sorgu_turu}")
         
@@ -124,27 +149,35 @@ class APIClient:
         
         for deneme in range(MAX_RETRIES):
             try:
-                async with self.session.get(
-                    url,
-                    params=params,
-                    headers={
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-                    }
-                ) as response:
+                # GET isteği
+                async with self.session.get(url, params=params) as response:
                     if response.status == 200:
                         data = await response.json()
                         logger.info(f"API yanıtı alındı: Başarılı")
-                        return data
+                        return {'success': True, 'data': data}
                     else:
                         error_text = await response.text()
-                        logger.warning(f"API hata {response.status}: {error_text[:100]}")
+                        logger.warning(f"GET hatası {response.status}: {error_text[:200]}")
                         
+                        # Eğer GET çalışmazsa POST dene
                         if deneme == MAX_RETRIES - 1:
-                            return {
-                                'success': False,
-                                'error': f"API {response.status} hatası: {error_text[:200]}",
-                                'status_code': response.status
-                            }
+                            # Son denemede POST dene
+                            async with self.session.post(
+                                url,
+                                data=params,
+                                headers=self.headers
+                            ) as post_response:
+                                if post_response.status == 200:
+                                    data = await post_response.json()
+                                    return {'success': True, 'data': data}
+                                else:
+                                    post_error = await post_response.text()
+                                    return {
+                                        'success': False,
+                                        'error': f"API {post_response.status} hatası",
+                                        'status_code': post_response.status,
+                                        'detail': post_error[:200]
+                                    }
                         await asyncio.sleep(2)
                     
             except asyncio.TimeoutError:
@@ -152,6 +185,12 @@ class APIClient:
                 if deneme == MAX_RETRIES - 1:
                     return {'success': False, 'error': 'API zaman aşımına uğradı.'}
                 await asyncio.sleep(2)
+                
+            except aiohttp.ClientConnectorError as e:
+                logger.warning(f"Bağlantı hatası: {str(e)} (Deneme {deneme+1}/{MAX_RETRIES})")
+                if deneme == MAX_RETRIES - 1:
+                    return {'success': False, 'error': f'Bağlantı hatası: {str(e)}'}
+                await asyncio.sleep(3)
                 
             except Exception as e:
                 logger.error(f"API hatası: {str(e)} (Deneme {deneme+1}/{MAX_RETRIES})")
@@ -232,8 +271,8 @@ class SorguModal(Modal):
                 await interaction.followup.send(
                     "💡 **Yardım:**\n"
                     "• Sorgu değerini kontrol edin\n"
-                    "• Daha sonra tekrar deneyin\n"
-                    "• API geçici olarak kapalı olabilir",
+                    "• API geçici olarak kapalı olabilir\n"
+                    "• Daha sonra tekrar deneyin",
                     ephemeral=True
                 )
             
@@ -289,16 +328,17 @@ class SorguModal(Modal):
                 inline=True
             )
             
+            # Veriyi güzel göster
             if isinstance(data, dict):
-                # Veriyi güzel göster
                 veri_text = ""
                 for key, value in list(data.items())[:15]:
                     veri_text += f"**{key}:** {value}\n"
-                embed.add_field(
-                    name="📦 Veri",
-                    value=veri_text[:1024],
-                    inline=False
-                )
+                if veri_text:
+                    embed.add_field(
+                        name="📦 Veri",
+                        value=veri_text[:1024],
+                        inline=False
+                    )
                 
                 # Tam veriyi JSON olarak
                 embed.add_field(
@@ -325,6 +365,12 @@ class SorguModal(Modal):
                 value=f"```\n{hata_mesaji}\n```",
                 inline=False
             )
+            if sonuc.get('detail'):
+                embed.add_field(
+                    name="📝 Detay",
+                    value=f"```\n{sonuc['detail'][:500]}\n```",
+                    inline=False
+                )
         
         embed.set_footer(
             text="Made by Santes • İLLEGALTR Sorgu Bot",
@@ -412,6 +458,10 @@ class SorguBot(discord.Client):
         logger.info(f"✅ Bot {self.user} olarak giriş yaptı!")
         logger.info(f"👑 Sahip ID: {OWNER_ID}")
         logger.info(f"📊 Sorgu Türleri: {', '.join(SORGU_TIPLERI.keys())}")
+        
+        # Botun bulunduğu sunucular
+        for guild in self.guilds:
+            logger.info(f"📌 Sunucu: {guild.name} ({guild.id})")
     
     async def on_message(self, message):
         if message.author.bot:
@@ -477,6 +527,22 @@ class SorguBot(discord.Client):
             )
             embed.set_footer(text="Made by Santes")
             await message.reply(embed=embed, mention_author=False)
+        
+        elif message.content.startswith('.temizle'):
+            if message.author.id != OWNER_ID:
+                return
+            
+            try:
+                amount = int(message.content.split()[1]) if len(message.content.split()) > 1 else 10
+                amount = min(amount, 100)
+                
+                deleted = await message.channel.purge(limit=amount)
+                await message.channel.send(
+                    f"✅ **{len(deleted)} mesaj temizlendi!**",
+                    delete_after=5
+                )
+            except:
+                await message.reply("❌ Geçersiz sayı! Örnek: `.temizle 50`")
 
 # ==================== HEALTH CHECK (RAILWAY) ====================
 def start_health_server():
