@@ -49,16 +49,16 @@ if not TOKEN:
 API_TIMEOUT = 30
 MAX_RETRIES = 3
 
-# ==================== SORGU TÜRLERİ (YENİ API) ====================
+# ==================== SORGU TÜRLERİ ====================
 SORGU_TIPLERI = {
     'gsmtc': {
         'file': 'gsmtc.php',
         'emoji': '📱',
         'label': 'GSM → TC',
         'description': 'GSM numarasından TC kimlik sorgulama',
-        'placeholder': 'Örnek: 5051234567',
+        'placeholder': 'Örnek: 5535146568',
         'color': 0xff8800,
-        'ornek': '5051234567',
+        'ornek': '5535146568',
         'param': 'gsm'
     },
     'tcgsm': {
@@ -66,9 +66,9 @@ SORGU_TIPLERI = {
         'emoji': '📞',
         'label': 'TC → GSM',
         'description': 'TC kimlikten GSM numarası sorgulama',
-        'placeholder': 'Örnek: 12345678901',
+        'placeholder': 'Örnek: 40715114968',
         'color': 0xff00ff,
-        'ornek': '12345678901',
+        'ornek': '40715114968',
         'param': 'tc'
     },
     'isyeri': {
@@ -76,9 +76,9 @@ SORGU_TIPLERI = {
         'emoji': '🏢',
         'label': 'İşyeri',
         'description': 'TC kimlikten işyeri sorgulama',
-        'placeholder': 'Örnek: 12345678901',
+        'placeholder': 'Örnek: 40715114968',
         'color': 0xffaa00,
-        'ornek': '12345678901',
+        'ornek': '40715114968',
         'param': 'tc'
     },
     'adres': {
@@ -86,14 +86,14 @@ SORGU_TIPLERI = {
         'emoji': '🏠',
         'label': 'Adres',
         'description': 'TC kimlikten adres sorgulama',
-        'placeholder': 'Örnek: 12345678901',
+        'placeholder': 'Örnek: 40715114968',
         'color': 0x00ccff,
-        'ornek': '12345678901',
+        'ornek': '40715114968',
         'param': 'tc'
     }
 }
 
-# ==================== API İSTEK YÖNETİCİSİ (HEADERS İLE) ====================
+# ==================== API İSTEK YÖNETİCİSİ ====================
 class APIClient:
     def __init__(self):
         self.session = None
@@ -134,7 +134,7 @@ class APIClient:
             await self.session.close()
     
     async def sorgu_yap(self, sorgu_turu: str, sorgu_degeri: str) -> Dict[str, Any]:
-        """API'ye GET isteği gönderir - Cloudflare bypass headers ile"""
+        """API'ye GET isteği gönderir"""
         if sorgu_turu not in SORGU_TIPLERI:
             raise ValueError(f"Geçersiz sorgu türü: {sorgu_turu}")
         
@@ -149,53 +149,40 @@ class APIClient:
         
         for deneme in range(MAX_RETRIES):
             try:
-                # GET isteği
                 async with self.session.get(url, params=params) as response:
                     if response.status == 200:
                         data = await response.json()
-                        logger.info(f"API yanıtı alındı: Başarılı")
+                        logger.info(f"✅ API başarılı: {url}")
                         return {'success': True, 'data': data}
                     else:
                         error_text = await response.text()
-                        logger.warning(f"GET hatası {response.status}: {error_text[:200]}")
+                        logger.warning(f"❌ {url} → {response.status}: {error_text[:100]}")
                         
-                        # Eğer GET çalışmazsa POST dene
                         if deneme == MAX_RETRIES - 1:
-                            # Son denemede POST dene
-                            async with self.session.post(
-                                url,
-                                data=params,
-                                headers=self.headers
-                            ) as post_response:
-                                if post_response.status == 200:
-                                    data = await post_response.json()
-                                    return {'success': True, 'data': data}
-                                else:
-                                    post_error = await post_response.text()
-                                    return {
-                                        'success': False,
-                                        'error': f"API {post_response.status} hatası",
-                                        'status_code': post_response.status,
-                                        'detail': post_error[:200]
-                                    }
+                            return {
+                                'success': False,
+                                'error': f"API {response.status} hatası",
+                                'status_code': response.status,
+                                'detail': error_text[:200]
+                            }
                         await asyncio.sleep(2)
                     
             except asyncio.TimeoutError:
-                logger.warning(f"API zaman aşımı (Deneme {deneme+1}/{MAX_RETRIES})")
+                logger.warning(f"⏱️ Zaman aşımı: {url} (Deneme {deneme+1})")
                 if deneme == MAX_RETRIES - 1:
-                    return {'success': False, 'error': 'API zaman aşımına uğradı.'}
+                    return {'success': False, 'error': 'Zaman aşımı'}
                 await asyncio.sleep(2)
                 
             except aiohttp.ClientConnectorError as e:
-                logger.warning(f"Bağlantı hatası: {str(e)} (Deneme {deneme+1}/{MAX_RETRIES})")
+                logger.warning(f"🔌 Bağlantı hatası: {url} - {str(e)}")
                 if deneme == MAX_RETRIES - 1:
                     return {'success': False, 'error': f'Bağlantı hatası: {str(e)}'}
                 await asyncio.sleep(3)
                 
             except Exception as e:
-                logger.error(f"API hatası: {str(e)} (Deneme {deneme+1}/{MAX_RETRIES})")
+                logger.error(f"⚠️ Hata: {str(e)} (Deneme {deneme+1})")
                 if deneme == MAX_RETRIES - 1:
-                    return {'success': False, 'error': f'API hatası: {str(e)}'}
+                    return {'success': False, 'error': str(e)}
                 await asyncio.sleep(2)
         
         return {'success': False, 'error': 'Beklenmeyen hata'}
@@ -328,27 +315,68 @@ class SorguModal(Modal):
                 inline=True
             )
             
-            # Veriyi güzel göster
+            # Veriyi parse et - API yanıt formatına göre
             if isinstance(data, dict):
-                veri_text = ""
-                for key, value in list(data.items())[:15]:
-                    veri_text += f"**{key}:** {value}\n"
-                if veri_text:
+                # status ve data kontrolü
+                if data.get('status') == 'success' and data.get('data'):
+                    veri_listesi = data['data']
+                    
+                    if isinstance(veri_listesi, list) and len(veri_listesi) > 0:
+                        # İlk kaydı göster
+                        ilk_kayit = veri_listesi[0]
+                        
+                        # Tüm alanları göster
+                        for key, value in ilk_kayit.items():
+                            if value:
+                                embed.add_field(
+                                    name=f"📌 {key}",
+                                    value=f"```\n{value}\n```",
+                                    inline=False
+                                )
+                        
+                        # Toplam kayıt sayısı
+                        embed.add_field(
+                            name="📊 Toplam Kayıt",
+                            value=f"```\n{len(veri_listesi)}\n```",
+                            inline=True
+                        )
+                        
+                        # Tüm veriyi JSON olarak ekle
+                        embed.add_field(
+                            name="📦 Tüm Veri (JSON)",
+                            value=f"```json\n{json.dumps(data, indent=2, ensure_ascii=False)[:1500]}\n```",
+                            inline=False
+                        )
+                    else:
+                        embed.add_field(
+                            name="📦 Veri",
+                            value=f"```json\n{json.dumps(data, indent=2, ensure_ascii=False)[:1500]}\n```",
+                            inline=False
+                        )
+                else:
                     embed.add_field(
                         name="📦 Veri",
-                        value=veri_text[:1024],
+                        value=f"```json\n{json.dumps(data, indent=2, ensure_ascii=False)[:1500]}\n```",
                         inline=False
                     )
-                
-                # Tam veriyi JSON olarak
+            elif isinstance(data, list):
+                if len(data) > 0:
+                    ilk_kayit = data[0]
+                    if isinstance(ilk_kayit, dict):
+                        for key, value in ilk_kayit.items():
+                            if value:
+                                embed.add_field(
+                                    name=f"📌 {key}",
+                                    value=f"```\n{value}\n```",
+                                    inline=False
+                                )
+                    embed.add_field(
+                        name="📊 Toplam Kayıt",
+                        value=f"```\n{len(data)}\n```",
+                        inline=True
+                    )
                 embed.add_field(
                     name="📦 Tüm Veri (JSON)",
-                    value=f"```json\n{json.dumps(data, indent=2, ensure_ascii=False)[:1500]}\n```",
-                    inline=False
-                )
-            elif isinstance(data, list):
-                embed.add_field(
-                    name="📦 Veri",
                     value=f"```json\n{json.dumps(data, indent=2, ensure_ascii=False)[:1500]}\n```",
                     inline=False
                 )
@@ -459,7 +487,6 @@ class SorguBot(discord.Client):
         logger.info(f"👑 Sahip ID: {OWNER_ID}")
         logger.info(f"📊 Sorgu Türleri: {', '.join(SORGU_TIPLERI.keys())}")
         
-        # Botun bulunduğu sunucular
         for guild in self.guilds:
             logger.info(f"📌 Sunucu: {guild.name} ({guild.id})")
     
